@@ -1,9 +1,11 @@
 let allClients=[];
+let canDeleteClients=false;
 
 const byId=id=>document.getElementById(id);
 
 async function initClients(){
   if(!(await protectPage()))return;
+  try{const profile=await api.adminProfile();canDeleteClients=profile?.role==='super_admin'&&profile?.is_active!==false;}catch(err){console.warn('Profil admin tidak dapat diperiksa:',err);}
 
   byId('clientForm')?.addEventListener('submit',addClient);
   byId('openClientModalTop')?.addEventListener('click',openClientModal);
@@ -168,6 +170,7 @@ function renderClients(){
         <button class="btn ${active?'btn-warning':'btn-success'}" type="button" onclick="toggleClientStatus('${client.id}',${active})">
           <i data-lucide="${active?'user-x':'user-check'}"></i> ${active?'Nonaktifkan':'Aktifkan'}
         </button>
+        ${canDeleteClients?`<button class="btn btn-danger" type="button" onclick="deleteClient('${esc(client.id)}')"><i data-lucide="trash-2"></i> Hapus</button>`:''}
       </div>
     </article>`;
   }).join('');
@@ -216,3 +219,27 @@ async function toggleClientStatus(id,currentlyActive){
 }
 
 document.addEventListener('DOMContentLoaded',initClients);
+
+
+async function deleteClient(id){
+  const client=allClients.find(row=>String(row.id)===String(id));
+  const name=client?.full_name||'client ini';
+  const confirmed=confirm(`Hapus client "${name}" secara permanen?\n\nPenghapusan hanya dapat dilakukan jika client belum memiliki data konsultasi atau riwayat aktivitas. Tindakan ini tidak dapat dibatalkan.`);
+  if(!confirmed)return;
+  try{
+    await api.deleteClient(id);
+    alert(`Client "${name}" berhasil dihapus.`);
+    await loadClients();
+  }catch(err){
+    const detail=String(err?.message||'');
+    if(detail.includes('CLIENT_HAS_HISTORY')){
+      alert('Client ini tidak dapat dihapus karena sudah memiliki konsultasi atau riwayat aktivitas. Gunakan tombol Nonaktifkan agar seluruh data historis tetap aman.');
+    }else if(detail.includes('SUPER_ADMIN_ONLY')||detail.includes('permission denied')||detail.includes('not authorized')){
+      alert('Hapus client hanya dapat dilakukan oleh Super Admin. Pastikan akun Anda memiliki role super_admin.');
+    }else if(detail.includes('delete_client_if_unused')||detail.includes('function')||detail.includes('schema cache')){
+      alert('Fitur hapus belum diaktifkan di Supabase. Jalankan file SETUP-HAPUS-CLIENT.sql satu kali di Supabase SQL Editor, lalu coba kembali.');
+    }else{
+      alert('Client gagal dihapus: '+detail);
+    }
+  }
+}

@@ -54,7 +54,11 @@ const api={
  async createClient(x){return mustData(db.from('clients').insert({full_name:x.name,email:x.email||null,whatsapp:x.phone,whatsapp_normalized:normalizePhone(x.phone),consultation_credit:Number(x.credit||2)}).select().single())},
  async updateClient(id,x){return mustData(db.from('clients').update(x).eq('id',id).select().single())},
  async setClientActive(id,isActive){return this.updateClient(id,{is_active:Boolean(isActive)})},
- async deleteClient(id){return mustData(db.from('clients').delete().eq('id',id))},
+ async deleteClient(id){
+  const {data,error}=await db.rpc('delete_client_if_unused',{p_client_id:id});
+  if(error)throw error;
+  return data;
+ },
  async services(){return mustData(db.from('services').select('*').eq('is_active',true).order('sort_order'))},
  async listConsultations(status=''){
   let q=db.from('consultations').select('*,clients(full_name,email,whatsapp),services(slug,name)').order('created_at',{ascending:false});
