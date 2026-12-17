@@ -1,47 +1,53 @@
--- NOMOR CLIENT OTOMATIS BERURUTAN: CL000001, CL000002, ...
--- Jalankan SATU KALI di Supabase > SQL Editor setelah memastikan tabel clients kosong.
--- Script sengaja berhenti jika masih ada client agar nomor yang sudah dipakai tidak tertimpa.
+-- NOMOR CLIENT BERURUTAN DENGAN PENGGUNAAN ULANG NOMOR TERKOSONG
+-- Contoh: jika CL000001 dihapus sementara CL000002 masih ada,
+-- client baru berikutnya akan mendapat CL000001.
+-- Jalankan SATU KALI di Supabase > SQL Editor.
 
 begin;
 
--- Pastikan kolom kode tersedia.
 alter table public.clients
   add column if not exists client_code text;
 
--- Reset hanya diizinkan jika semua client memang sudah dihapus.
-do $$
-begin
-  if exists (select 1 from public.clients limit 1) then
-    raise exception 'CLIENT_TABLE_NOT_EMPTY: Hapus/pindahkan semua data client terlebih dahulu sebelum reset nomor ke CL000001.';
-  end if;
-end;
-$$;
-
--- Sequence database aman untuk pembuatan client secara bersamaan.
-create sequence if not exists public.client_code_seq
-  as bigint
-  start with 1
-  increment by 1
-  minvalue 1;
-
--- Karena tabel sudah kosong sesuai permintaan, mulai lagi dari nomor 1.
-alter sequence public.client_code_seq restart with 1;
-
--- Pastikan tidak ada dua client dengan kode yang sama.
+-- Pastikan satu kode hanya dimiliki satu client.
 create unique index if not exists clients_client_code_unique
   on public.clients (client_code);
 
--- Trigger berlaku untuk semua sumber insert (CRM maupun website Personal).
+-- Trigger database berlaku untuk insert dari CRM maupun website Personal.
 create or replace function public.assign_client_code()
 returns trigger
 language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  next_code_number bigint;
 begin
-  if new.client_code is null or btrim(new.client_code) = '' then
-    new.client_code := 'CL' || lpad(nextval('public.client_code_seq')::text, 6, '0');
-  end if;
+  -- Serialisasi proses insert agar dua pendaftaran bersamaan
+  -- tidak memilih nomor kosong yang sama.
+  perform pg_advisory_xact_lock(7412026, 1);
+
+  -- Cari nomor terkecil yang belum dipakai, dimulai dari 1.
+  select coalesce(min(candidate), 1)
+    into next_code_number
+  from generate_series(
+    1,
+    coalesce(
+      (
+        select max(substring(c.client_code from '^CL([0-9]+)$')::bigint)
+        from public.clients c
+        where c.client_code ~ '^CL[0-9]+$'
+      ),
+      0
+    ) + 1
+  ) as gs(candidate)
+  where not exists (
+    select 1
+    from public.clients c
+    where c.client_code = 'CL' || lpad(candidate::text, 6, '0')
+  );
+
+  -- Selalu buat kode di database; abaikan kode random dari aplikasi lama.
+  new.client_code := 'CL' || lpad(next_code_number::text, 6, '0');
   return new;
 end;
 $$;
@@ -53,9 +59,11 @@ for each row
 execute function public.assign_client_code();
 
 comment on column public.clients.client_code is
-  'Nomor client otomatis berurutan dengan format CL000001; dibuat oleh trigger database.';
+  'Nomor client CL berurutan; nomor terendah yang kosong digunakan kembali otomatis.';
 
 commit;
 
--- Verifikasi setelah script berhasil:
--- select client_code, full_name, created_at from public.clients order by created_at;
+-- Verifikasi:
+-- select client_code, full_name, created_at
+-- from public.clients
+-- order by client_code;
